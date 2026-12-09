@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coupon Engine</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
+    h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 0; }
+    label { display: block; margin: .5rem 0 .2rem; font-size: .9rem; }
+    input, select { width: 100%; padding: .4rem; box-sizing: border-box; font-size: 1rem; }
+    button { margin-top: .75rem; padding: .45rem 1rem; font-size: 1rem; cursor: pointer; }
+    .row { display: flex; gap: .75rem; } .row > div { flex: 1; }
+    .result { margin-top: .75rem; padding: .6rem; border-radius: 6px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .9rem; }
+    .ok { background: #e8f5e9; } .err { background: #fdecea; } .result:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Coupon Engine</h1>
+
+  <section>
+    <h2>Create a coupon</h2>
+    <form id="create">
+      <label for="c-code">Code</label>
+      <input id="c-code" name="code" placeholder="SAVE10" required>
+      <div class="row">
+        <div>
+          <label for="c-type">Discount type</label>
+          <select id="c-type" name="discountType">
+            <option value="percent">Percentage (%)</option>
+            <option value="fixed">Fixed amount ($)</option>
+          </select>
+        </div>
+        <div>
+          <label for="c-value">Discount value</label>
+          <input id="c-value" name="discountValue" inputmode="decimal" placeholder="10" required>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="c-expires">Expires on (valid through this day, UTC)</label>
+          <input id="c-expires" name="expiresOn" type="date" required>
+        </div>
+        <div>
+          <label for="c-limit">Usage limit</label>
+          <input id="c-limit" name="usageLimit" type="number" min="1" step="1" value="100" required>
+        </div>
+      </div>
+      <label for="c-min">Minimum order value ($, optional)</label>
+      <input id="c-min" name="minOrderValue" inputmode="decimal" placeholder="none">
+      <button type="submit">Create coupon</button>
+    </form>
+    <div id="create-result" class="result"></div>
+  </section>
+
+  <section>
+    <h2>Checkout</h2>
+    <form id="apply">
+      <div class="row">
+        <div>
+          <label for="a-total">Cart total ($)</label>
+          <input id="a-total" name="cartTotal" inputmode="decimal" placeholder="80.00" required>
+        </div>
+        <div>
+          <label for="a-code">Coupon code</label>
+          <input id="a-code" name="code" placeholder="SAVE10" required>
+        </div>
+      </div>
+      <button type="submit">Apply coupon</button>
+    </form>
+    <div id="apply-result" class="result"></div>
+  </section>
+
+  <section>
+    <h2>Look up a coupon</h2>
+    <form id="lookup">
+      <label for="l-code">Coupon code</label>
+      <input id="l-code" name="code" placeholder="SAVE10" required>
+      <button type="submit">Look up</button>
+    </form>
+    <div id="lookup-result" class="result"></div>
+  </section>
+
+  <script>
+    // Results are written with textContent (never innerHTML), so a coupon code can't inject markup.
+    function show(id, ok, text) {
+      const el = document.getElementById(id);
+      el.className = 'result ' + (ok ? 'ok' : 'err');
+      el.textContent = text;
+    }
+
+    function describeError(body) {
+      const e = body && body.error;
+      if (!e) return 'Unexpected error.';
+      let text = e.code + ': ' + e.message;
+      if (e.details) for (const [k, v] of Object.entries(e.details)) text += '\n  ' + k + ': ' + v;
+      return text;
+    }
+
+    async function call(method, url, body) {
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: body ? { 'Content-Type': 'application/json' } : {},
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        return { ok: res.ok, body: await res.json() };
+      } catch {
+        return { ok: false, body: { error: { code: 'NETWORK_ERROR', message: 'Could not reach the server.' } } };
+      }
+    }
+
+    function describeCoupon(c) {
+      const discount = c.discountType === 'percent' ? c.discountValue + '%' : '$' + c.discountValue;
+      return [
+        'Code:          ' + c.code,
+        'Discount:      ' + discount,
+        'Min. order:    ' + (c.minOrderValue ? '$' + c.minOrderValue : 'none'),
+        'Expires on:    ' + c.expiresOn + ' (end of day, UTC)',
+        'Used:          ' + c.usedCount + ' of ' + c.usageLimit + ' (' + c.remainingUses + ' left)',
+      ].join('\n');
+    }
+
+    document.getElementById('create').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      const { ok, body } = await call('POST', '/api/coupons', {
+        code: f.get('code'),
+        discountType: f.get('discountType'),
+        discountValue: f.get('discountValue'),
+        expiresOn: f.get('expiresOn'),
+        usageLimit: Number(f.get('usageLimit')),
+        minOrderValue: f.get('minOrderValue') || undefined,
+      });
+      show('create-result', ok, ok ? 'Created.\n' + describeCoupon(body) : describeError(body));
+    });
+
+    document.getElementById('apply').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      const { ok, body } = await call('POST', '/api/coupons/apply', { code: f.get('code'), cartTotal: f.get('cartTotal') });
+      show('apply-result', ok, ok
+        ? 'Cart total:  $' + body.cartTotal + '\nDiscount:   -$' + body.discount + '\nYou pay:     $' + body.total
+        : describeError(body));
+    });
+
+    document.getElementById('lookup').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const code = new FormData(ev.target).get('code').trim();
+      const { ok, body } = await call('GET', '/api/coupons/' + encodeURIComponent(code));
+      show('lookup-result', ok, ok ? describeCoupon(body) : describeError(body));
+    });
+  </script>
+</body>
+</html>
